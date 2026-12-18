@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, PropertyMock
@@ -16,8 +17,10 @@ from tesla_dashcam.tesla_dashcam import (
     FullScreen,
     Mosaic,
     MovieLayout,
+    Video_Metadata,
     escape_drawtext_literals,
     get_metadata,
+    get_movie_files,
 )
 
 
@@ -1372,3 +1375,87 @@ class TestEdgeCases:
         
         metadata = get_metadata("ffmpeg", ["/nonexistent/file.mp4"])
         assert metadata == []
+
+
+class TestGetMovieFiles:
+    """Tests for folder scanning and event.json parsing in get_movie_files."""
+
+    @staticmethod
+    def _settings(exclude_subdirs=False):
+        layout = SimpleNamespace(
+            swap_front_rear=False,
+            swap_left_right=False,
+            swap_pillar=False,
+            cameras=lambda name: SimpleNamespace(include=True),
+        )
+        return {
+            "exclude_subdirs": exclude_subdirs,
+            "ffmpeg_exec": "ffmpeg",
+            "video_layout": layout,
+        }
+
+    @staticmethod
+    def _make_event(folder, event_json=None):
+        folder.mkdir(parents=True)
+        (folder / "2024-01-01_10-00-00-front.mp4").touch()
+        if event_json is not None:
+            (folder / "event.json").write_text(json.dumps(event_json), encoding="utf-8")
+        return folder
+
+    @pytest.fixture(autouse=True)
+    def _fake_metadata(self, monkeypatch):
+        def fake_get_metadata(ffmpeg, filenames):
+            return [
+                Video_Metadata(filename=name, duration=60, include=True)
+                for name in filenames
+                if Path(name).is_file()
+            ]
+
+        monkeypatch.setattr(
+            "tesla_dashcam.tesla_dashcam.get_metadata", fake_get_metadata
+        )
+
+    def test_exclude_subdirs_does_not_scan_subfolders(self, tmp_path):
+        self._make_event(tmp_path / "sub_event")
+
+        events = get_movie_files([str(tmp_path)], self._settings(exclude_subdirs=True))
+
+        assert events == {}
+
+    def test_event_json_without_timestamp_does_not_crash(self, tmp_path):
+        folder = self._make_event(
+            tmp_path / "event",
+            {"city": "Somewhere", "reason": "sentry_aware_object_detection"},
+        )
+
+        events = get_movie_files([str(folder)], self._settings())
+
+        assert events[str(folder)].event_metadata.timestamp is None
+        assert events[str(folder)].event_metadata.reason == "SENTRY"
+
+    def test_event_json_with_invalid_timestamp_does_not_crash(self, tmp_path):
+        folder = self._make_event(
+            tmp_path / "event", {"timestamp": "not-a-timestamp"}
+        )
+
+        events = get_movie_files([str(folder)], self._settings())
+
+        assert events[str(folder)].event_metadata.timestamp is None
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            ("sentry_aware_accel_foo", "SENTRY"),
+            ("user_interaction_foo", "USER"),
+            ("some_unknown_reason", "n/a"),
+        ],
+    )
+    def test_event_reason_pattern_maps_to_label(self, tmp_path, reason, expected):
+        folder = self._make_event(
+            tmp_path / "event",
+            {"timestamp": "2024-01-01T10:00:00", "reason": reason},
+        )
+
+        events = get_movie_files([str(folder)], self._settings())
+
+        assert events[str(folder)].event_metadata.reason == expected

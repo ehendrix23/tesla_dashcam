@@ -2295,10 +2295,8 @@ def get_movie_files(
         for pathname in iglob(os.path.expanduser(os.path.expandvars(source_pathname))):
             _LOGGER.debug("Processing %s.", pathname)
             if (
-                os.path.isdir(pathname)
-                or os.path.ismount(pathname)
-                and not video_settings["exclude_subdirs"]
-            ):
+                os.path.isdir(pathname) or os.path.ismount(pathname)
+            ) and not video_settings["exclude_subdirs"]:
                 _LOGGER.debug("Retrieving all subfolders for %s.", pathname)
                 for folder, _, _ in os.walk(pathname, followlinks=True):
                     folder_list.add(folder)
@@ -2516,6 +2514,7 @@ def get_movie_files(
                     )
                 else:
                     event_timestamp: str | None = None
+                    event_timestamp_dt: datetime | None = None
                     if (
                         event_timestamp := event_file_data.get("timestamp")
                     ) is not None:
@@ -2524,7 +2523,7 @@ def get_movie_files(
                             event_timestamp_dt = datetime.strptime(
                                 event_timestamp, "%Y-%m-%dT%H:%M:%S"
                             )
-                        except ValueError:
+                        except (TypeError, ValueError):
                             _LOGGER.warning(
                                 "Event timestamp (%s) found in %s could not be parsed "
                                 "as a timestamp",
@@ -2548,11 +2547,11 @@ def get_movie_files(
                     # If it is not in the EVENT_REASON dict and no match then
                     # leave it as None
                     if (event_file_reason := event_file_data.get("reason")) is not None:
-                        if (
-                            event_reason := EVENT_REASON.get(event_file_reason)
-                        ) is None:
-                            for event_reason in EVENT_REASON:
-                                if match(event_reason, event_file_reason):
+                        event_reason = EVENT_REASON.get(event_file_reason)
+                        if event_reason is None:
+                            for reason_pattern, mapped_reason in EVENT_REASON.items():
+                                if match(reason_pattern, event_file_reason):
+                                    event_reason = mapped_reason
                                     break
                         event_info.event_metadata.reason = event_reason or "n/a"
 
